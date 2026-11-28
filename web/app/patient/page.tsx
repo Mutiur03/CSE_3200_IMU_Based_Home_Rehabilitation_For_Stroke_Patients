@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { LivePanel } from "@/components/live-panel";
 import { StartButton } from "@/components/patient/start-button";
 import { fmtDate, num, weekStart } from "@/components/patient/util";
 import { PageHeader } from "@/components/page-header";
@@ -38,6 +39,8 @@ export default async function PatientHome() {
         </div>
         <StartButton open={open} />
       </section>
+
+      {open && <div className="mt-14"><LivePanel patientId={me.id} /></div>}
 
       <dl className="mt-14 grid gap-x-16 gap-y-8 border-t border-border pt-10 sm:grid-cols-2">
         <div>

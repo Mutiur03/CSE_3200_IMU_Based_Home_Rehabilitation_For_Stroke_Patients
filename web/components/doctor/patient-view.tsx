@@ -6,6 +6,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { AssessmentTable } from "./assessment-table";
 import { ClinicalSummary } from "./clinical-summary";
+import { LivePanel } from "@/components/live-panel";
 import { ScrollFade } from "./scroll-fade";
 import { TD, TH, fmtDate, fmtDateTime } from "./format";
 import { MarkingTab } from "./marking-tab";
@@ -30,9 +31,10 @@ const HOW = (
   </Link>
 );
 
-function Overview({ progress, report }: { progress: Schemas["Progress"]; report: Schemas["ClinicalReport"] }) {
+function Overview({ id, progress, report }: { id: number; progress: Schemas["Progress"]; report: Schemas["ClinicalReport"] }) {
   return (
     <div className="space-y-14">
+      <LivePanel patientId={id} />
       <ClinicalSummary r={report} compact />
       <section>
         <SectionTitle note={HOW}>Session by session</SectionTitle>
@@ -173,7 +175,7 @@ export function PatientView({
           </TabsList>
         </ScrollFade>
         <TabsContent value="overview">
-          <Overview progress={progress} report={report} />
+          <Overview id={id} progress={progress} report={report} />
         </TabsContent>
         <TabsContent value="sessions">
           <Sessions lines={report.sessions} />

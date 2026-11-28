@@ -24,6 +24,7 @@ import db
 import models as m
 from features import ENTER_DEG, EXIT_DEG, WristReps, diff, pick, window_features
 from orientation import Tilt
+from schemas import RepOut
 from quality import N_LEVELS, Q_DOWN, Q_UP, level_quality, next_level, score
 from security import user_from_token, verify_secret
 from settings import get_settings
@@ -206,6 +207,7 @@ devices: dict[str, Device] = {}
 invalid_packets = 0
 live_clients: set[WebSocket] = set()
 game_clients: dict[WebSocket, str | None] = {}  # web build of the game (browsers can't receive UDP) -> its patient's device (None = lab: all)
+watchers: dict[WebSocket, str] = {}  # doctor/patient web pages watching one device live (/ws/watch/{patient_id})
 router = APIRouter()
 _verified: set[tuple[str, str]] = set()  # (device_id, sha256(key)) already checked against devices.key_hash; skips argon2 per batch
 
@@ -232,6 +234,17 @@ def device_key_ok(device_id: str, key: str | None) -> bool:
     if ok:
         _verified.add(tag)
     return ok
+
+
+async def notify(device_id: str, msg: dict):
+    """Push one JSON event to every page watching this device."""
+    text = json.dumps(msg, default=str)
+    for ws, did in list(watchers.items()):
+        if did == device_id:
+            try:
+                await ws.send_text(text)
+            except Exception:
+                watchers.pop(ws, None)
 
 
 def _cookie_user(conn):
@@ -305,6 +318,9 @@ async def ingest(raw: str | bytes, via_ws: bool = False, key: str | None = None)
         except Exception:
             game_clients.pop(ws, None)
 
+    if watchers:
+        await notify(batch.device_id, {"type": "tilt", "t": received_ms, "pitch": round(dev.tilt.pitch, 2), "roll": round(dev.tilt.roll, 2),
+                                       "load": round(dev.load, 3) if dev.load is not None else None})
     msg = json.dumps({"device_id": batch.device_id, "samples": batch.model_dump()["samples"], "stats": dev.stats()})
     # ponytail: sequential sends; a stalled viewer delays ingestion. Move to per-client queues if that bites.
     for ws in list(live_clients):
@@ -415,6 +431,7 @@ async def game_event(ev: GameEvent, request: Request):
                 sess = bindings.ensure_session(s, patient.id, ev.device_id, str(dev.path))
                 s.add(m.Rep(session_id=sess.id, **{k: rep[k] for k in _REP_COLS}))
                 s.commit()
+        await notify(ev.device_id, {"type": "rep", "ts": now, **rep})
         await buzz(dev)
         return {"ok": True, **rep}
     win = [b for b in dev.buf if now - ev.duration_s * 1000 <= b[0] <= now]
@@ -441,6 +458,7 @@ async def game_event(ev: GameEvent, request: Request):
             sess = bindings.ensure_session(s, patient.id, ev.device_id, str(dev.path))
             s.add(m.Rep(session_id=sess.id, **{k: rep[k] for k in _REP_COLS}))
             s.commit()
+    await notify(ev.device_id, {"type": "rep", "ts": now, **rep})
     await buzz(dev)
     return {"ok": True, **rep}
 
@@ -594,3 +612,32 @@ async def game_feed(ws: WebSocket):
             await ws.receive_text()
     except WebSocketDisconnect:
         game_clients.pop(ws, None)
+
+
+@router.websocket("/ws/watch/{patient_id}")
+async def watch(ws: WebSocket, patient_id: int):
+    """Live view of one patient for their own page or their doctor's: a hello snapshot, then tilt / rep / session events."""
+    if db.SessionLocal is None:  # lab mode has no patients
+        await ws.close(1008)
+        return
+    user = _cookie_user(ws)
+    with db.SessionLocal() as s:
+        doc = s.scalar(select(m.Patient.doctor_id).where(m.Patient.user_id == patient_id))
+        ok = user is not None and (user.role == "admin" or (user.role == "patient" and user.id == patient_id) or (user.role == "doctor" and doc == user.id))
+        did = bindings.device_of(s, patient_id) if ok else None
+        if did is None:
+            await ws.close(1008)
+            return
+        sess = bindings.open_session(s, patient_id)
+        reps = list(s.scalars(select(m.Rep).where(m.Rep.session_id == sess.id).order_by(m.Rep.ts, m.Rep.id))) if sess else []
+        hello = {"type": "hello", "device_id": did,
+                 "session": {"id": sess.id, "started_at": sess.started_at} if sess else None,
+                 "reps": [RepOut.model_validate(r, from_attributes=True).model_dump() for r in reps]}
+    await ws.accept()
+    await ws.send_text(json.dumps(hello, default=str))
+    watchers[ws] = did
+    try:
+        while True:
+            await ws.receive_text()
+    except WebSocketDisconnect:
+        watchers.pop(ws, None)

@@ -119,6 +119,20 @@ def test_ws_game_isolation(env: Env):
             assert e.value.code == 1008
 
 
+def test_ws_watch(env: Env):
+    px, hx, kx = _patient(env, "wx@t", "imu_wx")
+    py, hy, _ = _patient(env, "wy@t", "imu_wy")
+    with env.c.websocket_connect(f"/ws/watch/{px}", headers=hx) as w:
+        assert w.receive_json()["type"] == "hello"
+        assert env.post_batch("imu_wx", kx, 0, ax=0.0).status_code == 200
+        assert w.receive_json()["type"] == "tilt"
+    for pid, h in ((px, hy), (px, {})):  # another patient / anonymous are refused
+        with env.c.websocket_connect(f"/ws/watch/{pid}", headers=h) as w:
+            with pytest.raises(WebSocketDisconnect) as e:
+                w.receive_json()
+            assert e.value.code == 1008
+
+
 def test_device_key(env: Env):
     pid, _, key = _patient(env, "p@t", "imu_x")
     url = "/api/imu"
