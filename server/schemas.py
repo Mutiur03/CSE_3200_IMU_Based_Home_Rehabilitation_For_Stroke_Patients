@@ -157,6 +157,9 @@ class MessageOut(BaseModel):
     body: str
     created_at: datetime
     read_at: datetime | None
+    file_name: str | None = None  # attachment (if any): GET .../messages/{id}/file
+    file_type: str | None = None
+    file_size: int | None = None
 
 
 # ---- improvement / patient views ----

@@ -658,6 +658,14 @@ async def watch(ws: WebSocket, patient_id: int):
     watchers[ws] = (did, patient_id)
     try:
         while True:
-            await ws.receive_text()
+            # The only thing a page sends: "typing" while its message box is being written in; relayed to the other pages on this thread.
+            if await ws.receive_text() == "typing" and user.role != "admin":
+                text = json.dumps({"type": "typing", "user": user.id, "name": user.name})
+                for o, w in list(watchers.items()):
+                    if o is not ws and w[1] == patient_id:
+                        try:
+                            await o.send_text(text)
+                        except Exception:
+                            watchers.pop(o, None)
     except WebSocketDisconnect:
         watchers.pop(ws, None)

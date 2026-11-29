@@ -2,7 +2,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { NativeSelect } from "@/components/admin/fields";
+import { Dropdown } from "@/components/ui/dropdown";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { api, type User } from "@/lib/api";
 
@@ -34,17 +34,14 @@ export function UsersTable({ users, doctors, doctorOf }: { users: User[]; doctor
               <TableCell className="px-3"><span className="capitalize text-muted-foreground">{u.role}</span></TableCell>
               <TableCell className="px-3">
                 {u.role === "patient" && (
-                  <NativeSelect
+                  <Dropdown
                     aria-label={`Doctor for ${u.name}`}
                     className="w-44"
-                    key={`${u.id}-${doctorOf[u.id] ?? ""}`}
-                    defaultValue={doctorOf[u.id] ?? ""}
+                    value={String(doctorOf[u.id] ?? "")}
                     disabled={assign.isPending || doctors.length === 0}
-                    onChange={(e) => e.target.value && assign.mutate({ patient_id: u.id, doctor_id: Number(e.target.value) })}
-                  >
-                    <option value="">Choose doctor...</option>
-                    {doctors.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
-                  </NativeSelect>
+                    onChange={(v) => v && assign.mutate({ patient_id: u.id, doctor_id: Number(v) })}
+                    options={[...(doctorOf[u.id] == null ? [{ value: "", label: "Choose doctor" }] : []), ...doctors.map((d) => ({ value: String(d.id), label: d.name }))]}
+                  />
                 )}
               </TableCell>
             </TableRow>

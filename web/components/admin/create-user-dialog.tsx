@@ -3,10 +3,11 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { useForm, useWatch } from "react-hook-form";
+import { Controller, useForm, useWatch } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
-import { FieldError, NativeSelect } from "@/components/admin/fields";
+import { FieldError } from "@/components/admin/fields";
+import { Dropdown } from "@/components/ui/dropdown";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -71,19 +72,12 @@ export function CreateUserDialog({ doctors }: { doctors: User[] }) {
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="grid gap-1.5">
                 <Label htmlFor="cu-role">Role</Label>
-                <NativeSelect id="cu-role" {...register("role")}>
-                  <option value="patient">Patient</option>
-                  <option value="doctor">Doctor</option>
-                  <option value="admin">Admin</option>
-                </NativeSelect>
+                <Controller control={control} name="role" render={({ field }) => <Dropdown id="cu-role" value={field.value} onChange={field.onChange} options={[{ value: "patient", label: "Patient" }, { value: "doctor", label: "Doctor" }, { value: "admin", label: "Admin" }]} />} />
               </div>
               {isPatient && (
                 <div className="grid gap-1.5">
                   <Label htmlFor="cu-doc">Doctor</Label>
-                  <NativeSelect id="cu-doc" {...register("doctor_id")}>
-                    <option value="">None yet</option>
-                    {doctors.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
-                  </NativeSelect>
+                  <Controller control={control} name="doctor_id" render={({ field }) => <Dropdown id="cu-doc" value={field.value} onChange={field.onChange} options={[{ value: "", label: "None yet" }, ...doctors.map((d) => ({ value: String(d.id), label: d.name }))]} />} />
                 </div>
               )}
             </div>
@@ -107,11 +101,7 @@ export function CreateUserDialog({ doctors }: { doctors: User[] }) {
                 <div className="grid gap-4 sm:grid-cols-2">
                   <div className="grid gap-1.5">
                     <Label htmlFor="cu-side">Affected side</Label>
-                    <NativeSelect id="cu-side" {...register("affected_side")}>
-                      <option value="">Not set</option>
-                      <option value="left">Left</option>
-                      <option value="right">Right</option>
-                    </NativeSelect>
+                    <Controller control={control} name="affected_side" render={({ field }) => <Dropdown id="cu-side" value={field.value} onChange={field.onChange} options={[{ value: "", label: "Not set" }, { value: "left", label: "Left" }, { value: "right", label: "Right" }]} />} />
                   </div>
                   <div className="grid gap-1.5">
                     <Label htmlFor="cu-onset">Onset date</Label>

@@ -143,3 +143,12 @@ Also `WiFi.setSleep(false)`. Not compiled or flashed by the author of this chang
 ## Not yet (later phases)
 
 Experimentally justified quality formula and thresholds, longer-term (cross-session) baselines, multi-IMU / trunk compensation, ML. Those get their own modules and read from the raw stream; they do not change raw data.
+
+## Messages (doctor <-> patient)
+
+`/api/patients/{id}/messages`: `GET` list (marks the other side's messages read), `POST` text, `POST /file?name=&body=` attachment
+(raw request body = the file, `Content-Type` = its type; max `UPLOAD_MAX_MB`, default 100), `GET /{mid}/file[?download=1]`, `POST /read`.
+Files are stored on disk in `IMU_UPLOAD_DIR` (default `data/uploads`, i.e. `/data/uploads` in Docker), the DB keeps name/type/size only.
+Only audio/video/png/jpeg/gif/webp are served inline; everything else downloads, always with `nosniff` and `CSP: sandbox`.
+Live: new messages, read receipts and typing hints are pushed on `WS /ws/watch/{id}` as `{"type": "message" | "read" | "typing", ...}`;
+a page sends the text `typing` on that socket while its message box is being written in. Schema change: run Alembic revision `0003`.

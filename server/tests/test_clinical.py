@@ -5,6 +5,7 @@ import pytest
 from sqlalchemy import select
 
 import ingest
+from settings import get_settings
 from b_support import NOW, add_session, env, login, needs_db  # noqa: F401  (env is a fixture)
 from models import AuditLog, Rep, Session
 
@@ -123,6 +124,34 @@ def test_messages_read_marking(env):
     assert again[1]["read_at"] is not None  # patient's message read when doctor listed
     assert login(c, u["doc1"]).post(path, json={"body": ""}).status_code == 422
     assert login(c, u["doc2"]).get(path).status_code == 403
+
+
+def test_message_attachments(env, tmp_path, monkeypatch):
+    from routers import messages
+    monkeypatch.setattr(messages, "UPLOAD_DIR", tmp_path)
+    c, u = env.client, env.users
+    path = f"/api/patients/{u['patA'].id}/messages"
+    r = login(c, u["patA"]).post(f"{path}/file", params={"name": "../voice.webm", "body": "listen"}, content=b"OggS" * 10,
+                                 headers={"Content-Type": "audio/webm;codecs=opus"})
+    assert r.status_code == 201, r.text
+    m = r.json()
+    assert (m["file_name"], m["file_type"], m["file_size"], m["body"]) == ("voice.webm", "audio/webm", 40, "listen")
+    f = login(c, u["doc1"]).get(f"{path}/{m['id']}/file")
+    assert f.status_code == 200 and f.content == b"OggS" * 10 and f.headers["content-type"] == "audio/webm"
+    assert f.headers["content-disposition"].startswith("inline") and f.headers["content-security-policy"] == "sandbox"
+    assert c.get(f"{path}/{m['id']}/file", headers={"Range": "bytes=0-3"}).status_code == 206  # media can seek
+    # html is never served as html
+    h = login(c, u["doc1"]).post(f"{path}/file", params={"name": "x.html"}, content=b"<script>", headers={"Content-Type": "text/html"}).json()
+    g = c.get(f"{path}/{h['id']}/file")
+    assert g.headers["content-type"] == "application/octet-stream" and g.headers["content-disposition"].startswith("attachment")
+    assert login(c, u["doc2"]).get(f"{path}/{m['id']}/file").status_code == 403
+    assert login(c, u["patA"]).post(f"{path}/file", params={"name": "e"}, content=b"").status_code == 422
+    monkeypatch.setattr(get_settings(), "upload_max_mb", 0)
+    assert c.post(f"{path}/file", params={"name": "big"}, content=b"x").status_code == 413
+    assert len(list(tmp_path.iterdir())) == 2  # rejected uploads leave nothing behind
+    # read receipts: doctor marks patient's messages read via POST /read
+    assert login(c, u["doc1"]).post(f"{path}/read").status_code == 204
+    assert all(x["read_at"] for x in login(c, u["patA"]).get(path).json() if x["from_user"] == u["patA"].id)
 
 
 def _raw(tmp, rows, name="s.jsonl"):

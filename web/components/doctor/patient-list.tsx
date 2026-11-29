@@ -1,4 +1,5 @@
 "use client";
+import { Dropdown } from "@/components/ui/dropdown";
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { Label } from "@/components/ui/label";
@@ -66,17 +67,14 @@ export function PatientList({ patients }: { patients: Schemas["PatientSummary"][
           <Label htmlFor="sort" className="text-muted-foreground">
             Sort by
           </Label>
-          <select
+          <Dropdown
             id="sort"
+            size="lg"
+            className="w-40"
             value={sort}
-            onChange={(e) => setSort(e.target.value as Sort)}
-            className="h-11 rounded-lg border border-input bg-card px-3 text-sm transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-ring"
-          >
-            <option value="name">Name</option>
-            <option value="last">Last session</option>
-            <option value="quality">Quality</option>
-            <option value="trend">Trend</option>
-          </select>
+            onChange={(v) => setSort(v as Sort)}
+            options={[{ value: "name", label: "Name" }, { value: "last", label: "Last session" }, { value: "quality", label: "Quality" }, { value: "trend", label: "Trend" }]}
+          />
         </div>
       </div>
 

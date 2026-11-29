@@ -3,10 +3,11 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { useForm } from "react-hook-form";
+import { Controller, useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
-import { FieldError, NativeSelect } from "@/components/admin/fields";
+import { FieldError } from "@/components/admin/fields";
+import { Dropdown } from "@/components/ui/dropdown";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -23,7 +24,7 @@ export function RegisterDeviceDialog({ patients }: { patients: User[] }) {
   const [open, setOpen] = useState(false);
   const [issued, setIssued] = useState<Schemas["DeviceRegisterOut"] | null>(null);
   const router = useRouter();
-  const { register, handleSubmit, reset, setError, formState: { errors } } = useForm<Form>({ resolver: zodResolver(schema), defaultValues: { device_id: "", patient_id: "" } });
+  const { register, handleSubmit, reset, control, setError, formState: { errors } } = useForm<Form>({ resolver: zodResolver(schema), defaultValues: { device_id: "", patient_id: "" } });
   const create = useMutation({
     mutationFn: (v: Form) => unwrap(api.POST("/api/admin/devices", { body: { device_id: v.device_id, patient_id: v.patient_id ? Number(v.patient_id) : null } })),
     onSuccess: (d) => {
@@ -62,10 +63,7 @@ export function RegisterDeviceDialog({ patients }: { patients: User[] }) {
             </div>
             <div className="grid gap-1.5">
               <Label htmlFor="rd-patient">Patient (optional)</Label>
-              <NativeSelect id="rd-patient" {...register("patient_id")}>
-                <option value="">Unassigned</option>
-                {patients.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-              </NativeSelect>
+              <Controller control={control} name="patient_id" render={({ field }) => <Dropdown id="rd-patient" value={field.value} onChange={field.onChange} options={[{ value: "", label: "Unassigned" }, ...patients.map((p) => ({ value: String(p.id), label: p.name }))]} />} />
             </div>
             {errors.root && <p role="alert" className="text-sm text-destructive">{errors.root.message}</p>}
             <div className="flex justify-end"><Button type="submit" disabled={create.isPending}>{create.isPending ? "Registering..." : "Register device"}</Button></div>

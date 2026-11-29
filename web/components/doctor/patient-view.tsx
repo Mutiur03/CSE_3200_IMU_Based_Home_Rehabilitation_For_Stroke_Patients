@@ -8,10 +8,10 @@ import { AssessmentTable } from "./assessment-table";
 import { ClinicalSummary } from "./clinical-summary";
 import { LivePanel } from "@/components/live-panel";
 import { LiveSync } from "@/components/live-sync";
+import { Thread } from "@/components/messages/thread";
 import { ScrollFade } from "./scroll-fade";
 import { TD, TH, fmtDate, fmtDateTime } from "./format";
 import { MarkingTab } from "./marking-tab";
-import { MessagesTab } from "./messages-tab";
 import { PlanTab } from "./plan-tab";
 import type { Schemas } from "@/lib/api";
 import { Empty } from "./states";
@@ -111,6 +111,7 @@ export function PatientView({
   assessments: Schemas["AssessmentOut"][];
   messages: Schemas["MessageOut"][];
 }) {
+  const unread = messages.filter((m) => m.from_user === id && !m.read_at).length;
   const meta: [string, string][] = [
     ["Affected side", d.affected_side ? d.affected_side[0].toUpperCase() + d.affected_side.slice(1) : "Not recorded"],
     ["Onset", d.onset_date ? fmtDate(d.onset_date, true) : "Not recorded"],
@@ -172,6 +173,11 @@ export function PatientView({
             {["overview", "sessions", "marking", "plan", "messages"].map((t) => (
               <TabsTrigger key={t} value={t} className="h-11 flex-none px-0.5 text-[0.95rem] capitalize after:bottom-[-1px] after:bg-primary">
                 {t}
+                {t === "messages" && unread > 0 && (
+                  <span className="tnum ml-1.5 rounded-full bg-brass px-1.5 text-[0.75rem] leading-5 text-white" aria-label={`${unread} unread`}>
+                    {unread}
+                  </span>
+                )}
               </TabsTrigger>
             ))}
           </TabsList>
@@ -189,7 +195,7 @@ export function PatientView({
           <PlanTab key={d.plan?.updated_at ?? "none"} id={id} plan={d.plan} rule={d.alert_rule} />
         </TabsContent>
         <TabsContent value="messages">
-          <MessagesTab id={id} messages={messages} />
+          <Thread patientId={id} side="doctor" initial={messages} otherName={d.name} />
         </TabsContent>
       </Tabs>
     </div>
