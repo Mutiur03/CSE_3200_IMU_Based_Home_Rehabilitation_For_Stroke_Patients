@@ -40,6 +40,42 @@ def _raw_path(raw_file: str | None) -> Path:
     raise HTTPException(404, "raw sensor file not found (missing, moved, or outside the raw data directory)")
 
 
+def _raw_paths(ses: Session, start: float, end: float) -> list[Path]:
+    """Every raw log of the session's device that overlaps it. A new log starts on each server run, so a session can span
+    several (API restarted mid-session) or have raw_file unset (started before the wristband connected)."""
+    found = []
+    if ses.raw_file:
+        try:
+            found.append(_raw_path(ses.raw_file))
+        except HTTPException:
+            pass
+    for p in ingest.RAW_DIR.resolve().glob(f"{ses.device_id}_*.jsonl"):
+        try:
+            opened = datetime.strptime(p.stem.rsplit("_", 1)[1], "%Y%m%d-%H%M%S").timestamp() * 1000  # local time, as ingest names it
+        except (IndexError, ValueError):
+            continue
+        if opened <= end and p.stat().st_mtime * 1000 >= start - WARMUP_MS and p not in found:
+            found.append(p)
+    if not found:
+        raise HTTPException(404, "no raw sensor file for this session")
+    return sorted(found, key=lambda p: p.stem.rsplit("_", 1)[-1])
+
+
+def _tares(raw: Path) -> list[tuple[float, float]]:
+    """Load cell zero points (POST /api/tare_load) logged next to the session's game reps; none = firmware boot tare only."""
+    p = ingest.PROCESSED_DIR / (raw.stem + ".gamereps.jsonl")
+    out = []
+    if p.is_file():
+        for line in p.open(encoding="utf-8"):
+            try:
+                e = json.loads(line)
+                if e.get("event") == "tare_load":
+                    out.append((e["server_time_ms"], e["offset_counts"]))
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+    return out
+
+
 def _ms(dt: datetime) -> float:
     return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).timestamp() * 1000
 
@@ -51,32 +87,42 @@ def trace(session_id: int, user: UserOut = Depends(require_role("doctor", "admin
         raise HTTPException(404, "no such session")
     if user.role == "doctor" and s.scalar(select(Patient.doctor_id).where(Patient.user_id == ses.patient_id)) != user.id:
         raise HTTPException(403, "forbidden")
-    path = _raw_path(ses.raw_file)
     start = _ms(ses.started_at)
     end = _ms(ses.ended_at) if ses.ended_at else datetime.now(timezone.utc).timestamp() * 1000
-    tilt, pts, t0, next_t = Tilt(), [], None, None
+    tilt, pts, t0, next_t, load, last = Tilt(), [], None, None, None, None
     step_us = 1e6 / RATE_HZ
-    with path.open(encoding="utf-8") as f:  # streamed line by line
-        for line in f:
-            try:
-                b = json.loads(line)
-                t = b["server_time_ms"]
-                if b.get("device_id", ses.device_id) != ses.device_id or not start - WARMUP_MS <= t <= end:
+    for path in _raw_paths(ses, start, end):
+        tares = _tares(path)  # [(server_time_ms, offset_counts)], ascending
+        with path.open(encoding="utf-8") as f:  # streamed line by line
+            for line in f:
+                try:
+                    b = json.loads(line)
+                    t = b["server_time_ms"]
+                    if b.get("device_id", ses.device_id) != ses.device_id or not start - WARMUP_MS <= t <= end:
+                        continue
+                    samples = b["samples"]
+                except (ValueError, KeyError, TypeError):
                     continue
-                samples = b["samples"]
-            except (ValueError, KeyError, TypeError):
-                continue
-            live = t >= start
-            for x in samples:
-                a, g = x["accel"], x["gyro"]
-                pitch, roll = tilt.update(x["timestamp"], a["x"], a["y"], a["z"], g["x"], g["y"])
-                if not live:
-                    continue
-                if t0 is None:
-                    t0 = next_t = x["timestamp"]
-                if x["timestamp"] >= next_t:
-                    pts.append(TracePoint(t_s=round((x["timestamp"] - t0) / 1e6, 3), pitch=round(pitch, 2), roll=round(roll, 2)))
-                    next_t = x["timestamp"] + step_us
+                live = t >= start
+                if b.get("load") is not None:
+                    off = next((o for tt, o in reversed(tares) if tt <= t), 0.0)
+                    load = round((b["load"] - off) / ingest.LOAD_SCALE, 3)
+                for x in samples:
+                    ts = x["timestamp"]
+                    if last is not None and ts <= last[0] and t0 is not None:
+                        # device clock restarted (wristband reboot / new log): keep the time axis going by server time
+                        t0 = ts - (last[0] - t0) - (t - last[1]) * 1000
+                        next_t = ts
+                    last = (ts, t)
+                    a, g = x["accel"], x["gyro"]
+                    pitch, roll = tilt.update(ts, a["x"], a["y"], a["z"], g["x"], g["y"])
+                    if not live:
+                        continue
+                    if t0 is None:
+                        t0 = next_t = ts
+                    if ts >= next_t:
+                        pts.append(TracePoint(t_s=round((ts - t0) / 1e6, 3), pitch=round(pitch, 2), roll=round(roll, 2), load=load))
+                        next_t = ts + step_us
     return Trace(session_id=session_id, rate_hz=RATE_HZ, points=pts)
 
 

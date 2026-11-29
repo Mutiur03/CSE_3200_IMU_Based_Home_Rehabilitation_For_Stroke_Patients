@@ -191,6 +191,7 @@ var plant_growth_scale: float = 0.0
 var target_growth_scale: float = 0.0
 var breeze_time: float = 0.0
 var plant_healthy: bool = true
+var drop_marker: MeshInstance3D
 
 # Motion Trajectory Ribbon
 var trajectory_points: Array[Vector3] = []
@@ -209,6 +210,25 @@ var rep_speed_samples: Array[float] = []
 var rep_start_time_msec: int = 0
 var rep_path_length: float = 0.0
 var level_start_time_msec: int = 0
+var level_run: int = 0  # bumped on every level (re)start and on the menu: stale rep timers and late server replies from an older run are ignored
+var level_records_from: int = 0  # index in session_records where the current run of the level starts (the report shows only this run)
+
+# Hands-free menus: tilting the wrist moves between buttons, a countdown presses the selected one, Enter/Space press it at once.
+# UI comfort values, not clinical; tune them with patients.
+const MENU_TILT_DEG: float = 25.0
+const MENU_TILT_HOLD_S: float = 0.5
+const AUTO_MENU_S: float = 20.0
+const AUTO_INTRO_S: float = 10.0
+const AUTO_SUMMARY_S: float = 20.0
+var start_buttons: Array[Button] = []
+var menu_key: String = ""  # which dialog the countdown belongs to; "" = re-arm next frame
+var menu_focus: Button
+var menu_timer: float = 0.0
+var menu_tilt_time: float = 0.0
+var menu_tilt_latched: bool = true  # wrist must come back to centre before the next tilt counts
+var start_hint: Label
+var intro_hint: Label
+var summary_hint: Label
 
 
 func _ready() -> void:
@@ -220,7 +240,37 @@ func _ready() -> void:
 	encouragement_banner.hide()
 	summary_dialog.hide()
 
+	intro_hint = _make_hint($UI/IntroDialog/VBox)
+	summary_hint = _make_hint($UI/SummaryDialog/VBox)
 	_build_start_menu()
+	drop_marker = _make_drop_marker()
+
+
+func _make_drop_marker() -> MeshInstance3D:
+	# Glowing ring in the middle of the pot: shows where to bring the seed while it is in hand.
+	var ring := TorusMesh.new()
+	ring.inner_radius = 0.055
+	ring.outer_radius = 0.075
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.albedo_color = Color(1.0, 0.85, 0.2, 0.9)
+	ring.material = mat
+	var m := MeshInstance3D.new()
+	m.mesh = ring
+	m.position = Vector3(0, 0.01, 0)
+	m.visible = false
+	$PottingBench/PlantContainer.add_child(m)
+	return m
+
+
+func _make_hint(parent: Control) -> Label:
+	var l := Label.new()
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	l.add_theme_color_override("font_color", Color("A7B5A2"))
+	parent.add_child(l)
+	return l
 
 
 func _build_start_menu() -> void:
@@ -248,10 +298,12 @@ func _build_start_menu() -> void:
 			b.theme_type_variation = &"PrimaryButton"
 		b.pressed.connect(_on_mode_chosen.bind(o[2]))
 		box.add_child(b)
+		start_buttons.append(b)
 		var d := Label.new()
 		d.text = o[1]
 		d.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		box.add_child(d)
+	start_hint = _make_hint(box)
 	$UI.add_child(start_menu)
 	scrim.visible = true
 
@@ -338,6 +390,7 @@ func _tare_load_cell() -> void:
 
 
 func _show_start_menu() -> void:
+	level_run += 1
 	is_task_active = false
 	intro_dialog.hide()
 	summary_dialog.hide()
@@ -446,6 +499,10 @@ func _input(event: InputEvent) -> void:
 			_tare_load_cell()
 		elif event.keycode == KEY_ESCAPE:
 			_show_start_menu()
+		elif event.keycode == KEY_R and summary_dialog.visible:
+			_on_summary_replay_pressed()
+		elif event.keycode == KEY_N and summary_dialog.visible:
+			_on_summary_continue_pressed()
 		elif event.keycode >= KEY_1 and event.keycode <= KEY_9 and not start_menu.visible:
 			show_level_intro(event.keycode - KEY_1 + 1)
 
@@ -463,9 +520,12 @@ func show_level_intro(stage: int) -> void:
 	next_stage_hint = 0
 	last_level_quality = null
 	level_scored_reps = 0
+	level_run += 1
+	level_records_from = session_records.size()
 
 	summary_dialog.hide()
 	warning_overlay.hide()
+	_reset_level_scene()
 
 	var tasks: Array = []
 	match current_level:
@@ -523,6 +583,101 @@ func show_level_intro(stage: int) -> void:
 	create_tween().tween_property(intro_dialog, "modulate:a", 1.0, 0.3).set_ease(Tween.EASE_OUT)
 
 
+func _reset_level_scene() -> void:
+	# Every (re)start of a level begins on a clean bench: nothing left over from the previous run.
+	_clear_dynamic_objects()
+	var dug := game_mode != "load" and current_level == DifficultyLevel.LEVEL_1_EASY and current_task_index > 0  # levels 2-3 sit on level 1's dug soil (backdrop, not progress)
+	for n in soil_mounds_container.get_children():
+		n.visible = dug
+	for n in planted_seeds_container.get_children():
+		n.visible = false
+	soil_mat.albedo_color = Color(0.32, 0.22, 0.14)
+	dial_progress = 0.0
+	water_poured_amount = 0.0
+	holding_seed = false
+	holding_watering_can = false
+	is_pouring = false
+	load_progress = 0.0
+	peak_force = 0.0
+	plant_healthy = true
+	watering_can_node.rotation_degrees = Vector3.ZERO
+	held_seed_node.visible = false
+	trajectory_points.clear()
+	_update_trajectory_mesh()
+	task_time = 0.0
+	timer_label.text = "0.0 s"
+	posture_errors_label.text = "0"
+
+
+func _update_menu_nav(delta: float) -> void:
+	# Patient can drive every dialog without a mouse: tilt wrist left/right (or arrow keys) to pick, wait or press Enter.
+	var choices: Array[Button] = []
+	var default_btn: Button
+	var key := ""
+	var wait := 0.0
+	var hint: Label
+	if start_menu.visible:
+		choices = start_buttons
+		default_btn = start_buttons[0]
+		key = "menu"
+		wait = AUTO_MENU_S
+		hint = start_hint
+	elif summary_dialog.visible:
+		choices = [replay_button, continue_button]
+		default_btn = continue_button
+		key = "summary:%d" % level_run
+		wait = AUTO_SUMMARY_S
+		hint = summary_hint
+	elif intro_dialog.visible:
+		choices = [start_level_button]
+		default_btn = start_level_button
+		key = "intro:%d" % level_run
+		wait = AUTO_INTRO_S
+		hint = intro_hint
+	if key != menu_key:
+		menu_key = key
+		menu_focus = null
+		menu_tilt_time = 0.0
+		menu_tilt_latched = true  # a tilt still held from play must not pick straight away
+		if default_btn:
+			default_btn.grab_focus()
+	if choices.is_empty():
+		return
+
+	var focused: Button = null
+	for b in choices:
+		if b.has_focus():
+			focused = b
+	if focused == null:
+		focused = default_btn
+		focused.grab_focus()
+
+	if imu_connected:
+		var rel := wrapf(raw_roll - calib_roll, -180.0, 180.0)
+		if absf(rel) < MENU_TILT_DEG * 0.5:
+			menu_tilt_latched = false
+			menu_tilt_time = 0.0
+		elif absf(rel) > MENU_TILT_DEG and not menu_tilt_latched:
+			menu_tilt_time += delta
+			if menu_tilt_time >= MENU_TILT_HOLD_S:
+				menu_tilt_latched = true
+				focused = choices[clampi(choices.find(focused) + (1 if rel > 0.0 else -1), 0, choices.size() - 1)]
+				focused.grab_focus()
+
+	if focused != menu_focus:  # new selection: give the patient the full time again
+		menu_focus = focused
+		menu_timer = wait
+	menu_timer -= delta
+	var secs := int(ceilf(menu_timer))
+	if choices.size() == 1:
+		hint.text = "Starting by itself in %d s. Press Enter to start now. Press C to re-centre the wristband." % secs
+	else:
+		hint.text = "\"%s\" in %d s. Tilt your wrist left or right (or use the arrow keys) to choose, Enter to confirm." % [focused.text, secs]
+	if menu_timer <= 0.0:
+		menu_key = ""
+		focused.pressed.emit()
+
+
 func _fill_load_intro() -> void:
 	var lv: Dictionary = LOAD_LEVELS[current_stage - 1]
 	intro_title.text = "Water the plant: " + lv["name"]
@@ -560,6 +715,11 @@ func start_task() -> void:
 	is_pouring = false
 	trajectory_points.clear()
 	_update_trajectory_mesh()
+	plant_healthy = true  # tan/green is feedback for one rep, not carried into the next
+	watering_can_node.rotation_degrees = Vector3.ZERO
+	if current_level == DifficultyLevel.LEVEL_1_EASY and current_task_index == 0:
+		for n in soil_mounds_container.get_children():  # dial progress restarts every dial rep, so its mounds do too
+			n.visible = false
 
 	_clear_dynamic_objects()
 
@@ -708,6 +868,7 @@ func _process(delta: float) -> void:
 	_update_droplets(delta)
 	_update_halo_pulse(delta)
 	scrim.visible = intro_dialog.visible or summary_dialog.visible or start_menu.visible
+	_update_menu_nav(delta)
 
 	force_meter.visible = game_mode == "load" and is_task_active and not task_completed
 	if not is_task_active or task_completed:
@@ -860,7 +1021,11 @@ func _update_cursor_movement(delta: float) -> void:
 	previous_pos_3d = current_pos_3d
 	previous_vel_3d = vel
 
-	if trajectory_points.is_empty() or current_pos_3d.distance_squared_to(trajectory_points.back()) > 0.0009:
+	if not is_task_active or task_completed:  # trail = this rep's path only; menus and pauses draw nothing
+		if not trajectory_points.is_empty():
+			trajectory_points.clear()
+			_update_trajectory_mesh()
+	elif trajectory_points.is_empty() or current_pos_3d.distance_squared_to(trajectory_points.back()) > 0.0009:
 		trajectory_points.append(current_pos_3d)
 		if trajectory_points.size() > MAX_TRAIL_POINTS:
 			trajectory_points.pop_front()
@@ -944,6 +1109,9 @@ func _update_halo_pulse(_delta: float) -> void:
 func _update_plant_animation(delta: float) -> void:
 	plant_growth_scale = lerpf(plant_growth_scale, target_growth_scale, delta * 3.0)
 	stem_container.scale = Vector3.ONE * plant_growth_scale
+	drop_marker.visible = holding_seed and is_task_active
+	if drop_marker.visible:
+		drop_marker.scale = Vector3.ONE * (1.0 + 0.15 * sin(breeze_time * 5.0))
 
 	var target_stem = COLOR_HEALTHY_GREEN if plant_healthy else COLOR_STRESSED_TAN
 	var target_leaf = COLOR_HEALTHY_LEAF if plant_healthy else COLOR_STRESSED_LEAF
@@ -1121,6 +1289,8 @@ func _apply_server_feedback(fb, record: Dictionary) -> void:
 		return
 	record["quality"] = fb.get("quality")  # null for the first rep of a task (nothing to compare with)
 	record["level_quality"] = fb.get("level_quality")
+	if record.get("run") != level_run:
+		return  # reply for a run the player already left (replay, menu, level key): don't steer the new run
 	if fb.get("next_level") != null:  # this was the level's last rep: the server has decided where to go
 		next_stage_hint = clampi(int(fb["next_level"]), 1, 9)
 		last_level_quality = fb.get("level_quality")
@@ -1171,6 +1341,7 @@ func _complete_current_repetition() -> void:
 		"posture_errors": rep_posture_errors,
 		"plant_health": "Healthy (Fresh Green)" if rep_healthy else "Compensated (Tan)",
 		"mode": game_mode,
+		"run": level_run,
 	}
 	if game_mode == "load":
 		record["peak_force"] = peak_force
@@ -1179,7 +1350,10 @@ func _complete_current_repetition() -> void:
 
 	_show_encouragement("Repetition done. Well done.", true)
 
+	var run := level_run
 	await get_tree().create_timer(1.2).timeout
+	if run != level_run:
+		return  # player replayed / changed level / opened the menu during the pause
 
 	if current_rep < required_reps:
 		current_rep += 1
@@ -1196,7 +1370,7 @@ func _show_load_summary() -> void:
 	var total_time := 0.0
 	var peak_sum := 0.0
 	var rows := ""
-	for r in session_records:
+	for r in session_records.slice(level_records_from):  # this run of the level only
 		if r.get("mode") == "load" and r.get("stage") == current_stage:
 			count += 1
 			total_time += r["duration_sec"]
@@ -1229,7 +1403,7 @@ func _show_level_summary() -> void:
 	var avg_smoothness = 0.0
 	var task_breakdown_str = ""
 
-	for r in session_records:
+	for r in session_records.slice(level_records_from):  # this run of the level only
 		if r.get("stage") == current_stage and r.get("mode", "normal") == "normal":
 			count += 1
 			total_time += r["duration_sec"]

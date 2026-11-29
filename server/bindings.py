@@ -21,4 +21,7 @@ def ensure_session(s: DbSession, patient_id: int, device_id: str, raw_file: str 
         sess = m.Session(patient_id=patient_id, device_id=device_id, raw_file=raw_file)
         s.add(sess)
         s.commit()
+    elif sess.raw_file is None and raw_file:  # session started before the wristband connected: link its log now
+        sess.raw_file = raw_file
+        s.commit()
     return sess

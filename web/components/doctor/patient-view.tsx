@@ -7,6 +7,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { AssessmentTable } from "./assessment-table";
 import { ClinicalSummary } from "./clinical-summary";
 import { LivePanel } from "@/components/live-panel";
+import { LiveSync } from "@/components/live-sync";
 import { ScrollFade } from "./scroll-fade";
 import { TD, TH, fmtDate, fmtDateTime } from "./format";
 import { MarkingTab } from "./marking-tab";
@@ -34,6 +35,7 @@ const HOW = (
 function Overview({ id, progress, report }: { id: number; progress: Schemas["Progress"]; report: Schemas["ClinicalReport"] }) {
   return (
     <div className="space-y-14">
+      <LiveSync patientId={id} />
       <LivePanel patientId={id} />
       <ClinicalSummary r={report} compact />
       <section>

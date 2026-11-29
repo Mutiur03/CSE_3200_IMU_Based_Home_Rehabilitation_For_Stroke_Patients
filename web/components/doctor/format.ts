@@ -33,3 +33,6 @@ export function fmtRelative(s?: string | null) {
   return rtf.format(Math.round(days / 30), "month");
 }
 export const signTone = (n?: number | null) => (n == null ? "text-muted-foreground" : n > 0 ? "text-moss" : n < 0 ? "text-amber" : "text-foreground");
+
+/** Quality band in words. Bands = the game's level rules (server/quality.py Q_UP 90 / Q_DOWN 60), not clinical values. Keep in sync. */
+export const qualityWord = (q?: number | null) => (q == null ? null : q >= 90 ? "high" : q >= 60 ? "moderate" : "low");

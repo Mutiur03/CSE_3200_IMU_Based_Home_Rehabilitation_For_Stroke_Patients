@@ -3,13 +3,26 @@ import { Fragment } from "react";
 import { PageHeader } from "@/components/page-header";
 import { Stat } from "@/components/stat";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { fmtDateTime, fmtNum } from "./format";
+import { fmtDateTime, fmtNum, qualityWord } from "./format";
 import type { Schemas } from "@/lib/api";
 import { Empty } from "./states";
 import { TracePlot } from "./trace-plot";
 
-const th = "h-11 px-3 text-right text-[0.8125rem] font-medium text-muted-foreground";
-const td = "h-11 px-3 text-right tnum";
+const th = "h-11 px-3 text-left text-[0.8125rem] font-medium text-muted-foreground";
+const td = "h-11 px-3 text-left tnum";
+const deg = (v?: number | null) => (v == null ? "n/a" : `${Math.round(v)}°`);
+const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
+
+/** speed_peaks in words: how many separate pushes the movement took (a plain count, no threshold). */
+function steadiness(n?: number | null) {
+  if (n == null) return "n/a";
+  return n <= 1 ? "One smooth movement" : `${n} stops and starts`;
+}
+
+function qualityText(r: Schemas["RepOut"]) {
+  if (r.quality == null) return r.pitch_range_deg == null && r.roll_range_deg == null ? "Not scored (grip level)" : "Reference rep, not scored";
+  return `${Math.round(r.quality)}, ${qualityWord(r.quality)}`;
+}
 
 /** trace === null: no trace stored for this session (404). */
 function Trace({ trace }: { trace: Schemas["Trace"] | null }) {
@@ -26,6 +39,14 @@ function duration(a: string, b?: string | null) {
 
 export function SessionView({ d, trace, patientName }: { d: Schemas["SessionDetail"]; trace: Schemas["Trace"] | null; patientName?: string }) {
   const len = duration(d.started_at, d.ended_at);
+  const levels = [...new Set(d.reps.map((r) => r.level))].sort((a, b) => a - b);
+  const forces = d.reps.map((r) => r.peak_load_kg).filter((v): v is number => v != null);
+  const summary = [
+    d.reps.length === 0 ? "No repetitions were recorded." : `${d.reps.length} repetitions on level${levels.length > 1 ? "s" : ""} ${levels.join(", ")}${len ? `, over ${len} (min:sec)` : ""}.`,
+    d.mean_quality != null && `Average movement quality ${Math.round(d.mean_quality)} out of 100 (${qualityWord(d.mean_quality)}).`,
+    forces.length > 0 && `Strongest grip ${Math.max(...forces).toFixed(1)} kg, average peak grip ${mean(forces).toFixed(1)} kg.`,
+    !d.ended_at && "This session is still running.",
+  ].filter(Boolean).join(" ");
 
   // Group consecutive reps by level and task for the table subheadings.
   const groups: { key: string; level: number; task: string; reps: typeof d.reps }[] = [];
@@ -47,24 +68,25 @@ export function SessionView({ d, trace, patientName }: { d: Schemas["SessionDeta
         className="mb-0"
       />
 
+      <p className="max-w-3xl pt-6 text-base">{summary}</p>
       <dl className="grid grid-cols-2 gap-x-8 gap-y-6 border-b border-border py-8 md:grid-cols-5">
-        <Stat label="Reps" value={d.n_reps ?? 0} />
-        <Stat label="Mean movement quality score" value={fmtNum(d.mean_quality)} />
+        <Stat label="Repetitions" value={d.reps.length} />
+        <Stat label="Average movement quality" value={d.mean_quality == null ? "n/a" : Math.round(d.mean_quality)} note={qualityWord(d.mean_quality) ?? undefined} />
         <Stat label="Duration (min:sec)" value={len ?? "n/a"} />
-        <Stat label="Dropped packets" value={d.dropped_packets ?? "n/a"} />
-        <Stat label="Sample rate" value={fmtNum(d.sample_rate_hz)} unit="Hz" />
+        <Stat label="Average peak grip" value={forces.length ? mean(forces).toFixed(1) : "n/a"} unit={forces.length ? "kg" : undefined} />
+        <Stat label="Wristband link" value={d.dropped_packets == null ? "n/a" : d.dropped_packets === 0 ? "No data lost" : `${d.dropped_packets} gaps`} />
       </dl>
 
       <section className="border-b border-border py-8" aria-labelledby="replay">
         <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
           <h2 id="replay" className="text-xl">Signal replay</h2>
-          <p className="text-[0.8125rem] text-muted-foreground">Pitch and roll in degrees. Scroll or drag the slider to zoom.</p>
+          <p className="text-[0.8125rem] text-muted-foreground">Forearm lift (pitch) and turn (roll) in degrees, grip force in kg. Scroll or drag the slider to zoom.</p>
         </div>
         <Trace trace={trace} />
       </section>
 
       <section className="py-8" aria-labelledby="reps">
-        <h2 id="reps" className="mb-4 text-xl">Reps</h2>
+        <h2 id="reps" className="mb-4 text-xl">Every repetition</h2>
         {d.reps.length === 0 ? (
           <Empty>No reps recorded in this session.</Empty>
         ) : (
@@ -72,21 +94,20 @@ export function SessionView({ d, trace, patientName }: { d: Schemas["SessionDeta
             <TableHeader>
               <TableRow className="hover:bg-transparent">
                 <TableHead className={th}>Rep</TableHead>
-                <TableHead className={th}>Duration (s)</TableHead>
-                <TableHead className={th}>Pitch range (deg)</TableHead>
-                <TableHead className={th}>Roll range (deg)</TableHead>
-                <TableHead className={th}>Peak speed (deg/s)</TableHead>
-                <TableHead className={th}>Speed peaks</TableHead>
-                <TableHead className={th}>Quality</TableHead>
-                <TableHead className={th}>Timing</TableHead>
-                <TableHead className={th}>Smoothness</TableHead>
+                <TableHead className={th}>Time</TableHead>
+                <TableHead className={th}>Forearm turn</TableHead>
+                <TableHead className={th}>Forearm lift</TableHead>
+                <TableHead className={th}>Fastest turn</TableHead>
+                <TableHead className={th}>Steadiness</TableHead>
+                <TableHead className={th}>Peak grip</TableHead>
+                <TableHead className={th}>Quality (0-100)</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {groups.map((g, gi) => (
                 <Fragment key={`${g.key}-${gi}`}>
                   <TableRow className="hover:bg-transparent">
-                    <TableCell colSpan={9} className="h-11 px-3 pt-4 align-bottom text-[0.8125rem] font-medium">
+                    <TableCell colSpan={8} className="h-11 px-3 pt-4 align-bottom text-[0.8125rem] font-medium">
                       Level {g.level}
                       <span className="font-normal text-muted-foreground">, {g.task}</span>
                     </TableCell>
@@ -94,14 +115,16 @@ export function SessionView({ d, trace, patientName }: { d: Schemas["SessionDeta
                   {g.reps.map((r) => (
                     <TableRow key={r.id}>
                       <TableCell className={td}>{r.rep}</TableCell>
-                      <TableCell className={td}>{fmtNum(r.duration_s, 2)}</TableCell>
-                      <TableCell className={td}>{fmtNum(r.pitch_range_deg)}</TableCell>
-                      <TableCell className={td}>{fmtNum(r.roll_range_deg)}</TableCell>
-                      <TableCell className={td}>{fmtNum(r.peak_speed_dps, 0)}</TableCell>
-                      <TableCell className={td}>{r.speed_peaks ?? "n/a"}</TableCell>
-                      <TableCell className={r.quality == null ? `${td} text-muted-foreground` : td}>{r.quality == null ? "n/a (first rep)" : fmtNum(r.quality)}</TableCell>
-                      <TableCell className={td}>{fmtNum(r.timing_score)}</TableCell>
-                      <TableCell className={td}>{fmtNum(r.smoothness_score)}</TableCell>
+                      <TableCell className={td}>{fmtNum(r.duration_s)} s</TableCell>
+                      <TableCell className={td}>{deg(r.roll_range_deg)}</TableCell>
+                      <TableCell className={td}>{deg(r.pitch_range_deg)}</TableCell>
+                      <TableCell className={td}>{r.peak_speed_dps == null ? "n/a" : `${Math.round(r.peak_speed_dps)}°/s`}</TableCell>
+                      <TableCell className={td}>{steadiness(r.speed_peaks)}</TableCell>
+                      <TableCell className={td}>{r.peak_load_kg == null ? "n/a" : `${r.peak_load_kg.toFixed(1)} kg`}</TableCell>
+                      <TableCell className={r.quality == null ? `${td} text-muted-foreground` : td}>
+                        {qualityText(r)}
+                        {r.quality != null && <span className="block text-[0.75rem] text-muted-foreground">speed {fmtNum(r.timing_score, 0)}, steadiness {fmtNum(r.smoothness_score, 0)}</span>}
+                      </TableCell>
                     </TableRow>
                   ))}
                 </Fragment>

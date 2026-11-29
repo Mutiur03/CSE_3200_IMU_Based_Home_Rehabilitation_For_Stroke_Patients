@@ -1,11 +1,14 @@
 """Admin only: users, doctor assignment, device registration."""
 import secrets
 
+import anyio.from_thread
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+import ingest
 import models as m
 from db import get_db
 from schemas import AssignIn, DeviceOut, DeviceRegisterIn, DeviceRegisterOut, UserCreate, UserOut
@@ -79,4 +82,6 @@ def register_device(body: DeviceRegisterIn, s: Session = Depends(get_db)):
     except IntegrityError:
         s.rollback()
         raise HTTPException(409, "device id or patient already bound")
+    if body.patient_id is not None:
+        anyio.from_thread.run(ingest.notify_patient, body.patient_id, {"type": "device", "device_id": body.device_id}, body.device_id)
     return DeviceRegisterOut(device_id=body.device_id, device_key=key)

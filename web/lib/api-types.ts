@@ -1156,6 +1156,8 @@ export interface components {
             pitch: number;
             /** Roll */
             roll: number;
+            /** Load */
+            load?: number | null;
         };
         /** UserCreate */
         UserCreate: {

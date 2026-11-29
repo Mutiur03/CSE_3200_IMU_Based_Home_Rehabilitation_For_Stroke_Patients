@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { LivePanel } from "@/components/live-panel";
+import { LiveSync } from "@/components/live-sync";
 import { StartButton } from "@/components/patient/start-button";
 import { fmtDate, num, weekStart } from "@/components/patient/util";
 import { PageHeader } from "@/components/page-header";
@@ -23,6 +24,7 @@ export default async function PatientHome() {
 
   return (
     <div>
+      <LiveSync patientId={me.id} />
       <PageHeader title={`Hello, ${me.name}`} />
 
       <section aria-labelledby="today-h" className="grid gap-8 md:grid-cols-[1fr_auto] md:items-center md:gap-16">
@@ -30,7 +32,7 @@ export default async function PatientHome() {
           <h2 id="today-h" className="text-[1.75rem] leading-tight">Today&apos;s session</h2>
           {plan ? (
             <p className="mt-3 max-w-md">
-              Play levels {plan.levels_allowed.join(", ")}, with {plan.reps_per_level} repetitions on each level. Your plan asks for {plan.sessions_per_week} sessions a week.
+              Play level{plan.levels_allowed.length === 1 ? "" : "s"} {plan.levels_allowed.join(", ")}, with {plan.reps_per_level} repetition{plan.reps_per_level === 1 ? "" : "s"} on each level. Your plan asks for {plan.sessions_per_week} session{plan.sessions_per_week === 1 ? "" : "s"} a week.
             </p>
           ) : (
             <p className="mt-3 max-w-md text-muted-foreground">Your doctor has not set a plan yet. Ask them in Messages.</p>

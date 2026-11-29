@@ -595,7 +595,7 @@ theme_override_colors/font_color = Color(0.945, 0.937, 0.894, 0.92)
 theme_override_colors/font_shadow_color = Color(0.04, 0.07, 0.055, 0.6)
 theme_override_constants/shadow_offset_y = 1
 theme_override_constants/shadow_outline_size = 2
-text = "1  2  3 switch level      C calibrate      M input      T test posture alert"
+text = "Enter select      Arrows or wrist tilt choose      R replay      N next level      1-9 level      C centre wristband      M input      Esc menu"
 horizontal_alignment = 2
 
 [node name="WarningOverlay" type="PanelContainer" parent="UI"]

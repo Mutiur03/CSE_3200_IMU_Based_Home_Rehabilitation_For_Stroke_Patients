@@ -32,7 +32,7 @@ def start(user: UserOut = Depends(require_role("patient")), s: Session = Depends
         raise HTTPException(409, "no device bound to this patient")
     dev = ingest.devices.get(did)
     sess = bindings.ensure_session(s, user.id, did, str(dev.path) if dev else None)
-    anyio.from_thread.run(ingest.notify, did, {"type": "session", "open": True, "id": sess.id, "started_at": sess.started_at})
+    anyio.from_thread.run(ingest.notify_patient, user.id, {"type": "session", "open": True, "id": sess.id, "started_at": sess.started_at})
     return _out(sess)
 
 
@@ -48,7 +48,7 @@ def end(user: UserOut = Depends(require_role("patient")), s: Session = Depends(g
     sess.n_reps, sess.mean_quality = n, q
     sess.dropped_packets, sess.sample_rate_hz = st.get("dropped_packets"), st.get("sample_rate_hz")
     s.commit()
-    anyio.from_thread.run(ingest.notify, sess.device_id, {"type": "session", "open": False, "id": sess.id, "n_reps": n, "mean_quality": q})
+    anyio.from_thread.run(ingest.notify_patient, user.id, {"type": "session", "open": False, "id": sess.id, "n_reps": n, "mean_quality": q})
     return _out(sess, means)
 
 

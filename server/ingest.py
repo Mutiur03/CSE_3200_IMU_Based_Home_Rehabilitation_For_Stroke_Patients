@@ -207,7 +207,7 @@ devices: dict[str, Device] = {}
 invalid_packets = 0
 live_clients: set[WebSocket] = set()
 game_clients: dict[WebSocket, str | None] = {}  # web build of the game (browsers can't receive UDP) -> its patient's device (None = lab: all)
-watchers: dict[WebSocket, str] = {}  # doctor/patient web pages watching one device live (/ws/watch/{patient_id})
+watchers: dict[WebSocket, tuple[str | None, int]] = {}  # doctor/patient web pages watching one patient live (/ws/watch/{patient_id}) -> (device, patient)
 router = APIRouter()
 _verified: set[tuple[str, str]] = set()  # (device_id, sha256(key)) already checked against devices.key_hash; skips argon2 per batch
 
@@ -236,15 +236,27 @@ def device_key_ok(device_id: str, key: str | None) -> bool:
     return ok
 
 
-async def notify(device_id: str, msg: dict):
-    """Push one JSON event to every page watching this device."""
+async def _push(match, msg: dict):
     text = json.dumps(msg, default=str)
-    for ws, did in list(watchers.items()):
-        if did == device_id:
+    for ws, w in list(watchers.items()):
+        if match(w):
             try:
                 await ws.send_text(text)
             except Exception:
                 watchers.pop(ws, None)
+
+
+async def notify(device_id: str, msg: dict):
+    """Push one JSON event to every page watching this device."""
+    await _push(lambda w: w[0] == device_id, msg)
+
+
+async def notify_patient(patient_id: int, msg: dict, device_id: str | None = None):
+    """Push to every page watching this patient (plan / device / session changes). device_id: the patient's device is now this one."""
+    for ws, w in list(watchers.items()):
+        if w[1] == patient_id and device_id is not None:
+            watchers[ws] = (device_id, patient_id)
+    await _push(lambda w: w[1] == patient_id, msg)
 
 
 def _cookie_user(conn):
@@ -397,6 +409,18 @@ _REP_COLS = ("level", "task", "rep", "duration_s", "pitch_range_deg", "roll_rang
              "timing_score", "smoothness_score", "level_quality", "next_level")
 
 
+async def _store_rep(patient_id: int, device_id: str, raw_file: str, rep: dict):
+    """Save a rep in the patient's open session; a rep with no open session opens one, and the patient's pages hear about it."""
+    with db.SessionLocal() as s:
+        opened = bindings.open_session(s, patient_id) is None
+        sess = bindings.ensure_session(s, patient_id, device_id, raw_file)
+        s.add(m.Rep(session_id=sess.id, **{k: rep[k] for k in _REP_COLS}))
+        s.commit()
+        info = {"type": "session", "open": True, "id": sess.id, "started_at": sess.started_at}
+    if opened:
+        await notify_patient(patient_id, info)
+
+
 @router.post("/api/game_event")
 async def game_event(ev: GameEvent, request: Request):
     """The game finished a rep. Pair it with the sensor features over that rep's time window.
@@ -427,10 +451,7 @@ async def game_event(ev: GameEvent, request: Request):
                "timing_score": None, "smoothness_score": None, "level_quality": None, "next_level": None}
         dev.game_log.write(json.dumps({"server_time_ms": now, "mode": "load", **rep}) + "\n")
         if patient:
-            with db.SessionLocal() as s:
-                sess = bindings.ensure_session(s, patient.id, ev.device_id, str(dev.path))
-                s.add(m.Rep(session_id=sess.id, **{k: rep[k] for k in _REP_COLS}))
-                s.commit()
+            await _store_rep(patient.id, ev.device_id, str(dev.path), rep)
         await notify(ev.device_id, {"type": "rep", "ts": now, **rep})
         await buzz(dev)
         return {"ok": True, **rep}
@@ -454,10 +475,7 @@ async def game_event(ev: GameEvent, request: Request):
     dev.game_reps.append(rep)
     dev.game_log.write(json.dumps({"server_time_ms": now, **rep}) + "\n")
     if patient:
-        with db.SessionLocal() as s:
-            sess = bindings.ensure_session(s, patient.id, ev.device_id, str(dev.path))
-            s.add(m.Rep(session_id=sess.id, **{k: rep[k] for k in _REP_COLS}))
-            s.commit()
+        await _store_rep(patient.id, ev.device_id, str(dev.path), rep)
     await notify(ev.device_id, {"type": "rep", "ts": now, **rep})
     await buzz(dev)
     return {"ok": True, **rep}
@@ -490,6 +508,8 @@ def tare_load(device_id: str, request: Request):
         raise HTTPException(404, "no load data from that device yet")
     dev.load_offset = dev.load_raw
     dev.load = 0.0
+    # Logged next to the game reps so the session replay can turn raw counts back into kg (raw file stays as received).
+    dev.game_log.write(json.dumps({"server_time_ms": int(time.time() * 1000), "event": "tare_load", "offset_counts": dev.load_offset}) + "\n")
     return {"ok": True, "offset_counts": dev.load_offset}
 
 
@@ -624,10 +644,10 @@ async def watch(ws: WebSocket, patient_id: int):
     with db.SessionLocal() as s:
         doc = s.scalar(select(m.Patient.doctor_id).where(m.Patient.user_id == patient_id))
         ok = user is not None and (user.role == "admin" or (user.role == "patient" and user.id == patient_id) or (user.role == "doctor" and doc == user.id))
-        did = bindings.device_of(s, patient_id) if ok else None
-        if did is None:
+        if not ok:
             await ws.close(1008)
             return
+        did = bindings.device_of(s, patient_id)  # None until the admin binds a wristband; plan/device events still arrive
         sess = bindings.open_session(s, patient_id)
         reps = list(s.scalars(select(m.Rep).where(m.Rep.session_id == sess.id).order_by(m.Rep.ts, m.Rep.id))) if sess else []
         hello = {"type": "hello", "device_id": did,
@@ -635,7 +655,7 @@ async def watch(ws: WebSocket, patient_id: int):
                  "reps": [RepOut.model_validate(r, from_attributes=True).model_dump() for r in reps]}
     await ws.accept()
     await ws.send_text(json.dumps(hello, default=str))
-    watchers[ws] = did
+    watchers[ws] = (did, patient_id)
     try:
         while True:
             await ws.receive_text()

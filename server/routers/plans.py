@@ -1,9 +1,11 @@
 """Prescription. GET /api/plan is what the game reads at startup (patient cookie); doctors edit per patient."""
 from datetime import datetime, timezone
 
+import anyio.from_thread
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session as Db
 
+import ingest
 from db import get_db
 from models import AuditLog, Plan
 from schemas import PlanIn, PlanOut, UserOut
@@ -46,4 +48,5 @@ def put_plan(patient_id: int, body: PlanIn, _: UserOut = Depends(patient_access)
     s.add(p)
     s.add(AuditLog(user_id=user.id, action="update", entity="plan", entity_id=str(patient_id)))
     s.commit()
+    anyio.from_thread.run(ingest.notify_patient, patient_id, {"type": "plan"})  # patient's home page shows the new plan at once
     return _out(p)

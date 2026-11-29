@@ -25,7 +25,7 @@ python -m venv .venv
 
 | Endpoint            | Who             | Purpose                                                                                                              |
 | ------------------- | --------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `WS /ws/imu`      | ESP32           | Main stream. One text frame = one batch. Invalid batch → server replies`{"error": [...]}`, connection stays open. Server also sends `{"event":"rep_done"}` on each `POST /api/game_event`; the firmware buzzes the DRV2605L haptic motor for 2 s. |
+| `WS /ws/imu`      | ESP32           | Main stream. One text frame = one batch. Invalid batch → server replies`{"error": [...]}`, connection stays open. Server also sends `{"event":"rep_done"}` on each `POST /api/game_event`; the firmware buzzes the DRV2605L haptic motor for 1 s. |
 | `POST /api/imu`   | ESP32 / testing | Same batch body. 200 or 422.                                                                                         |
 | `GET /api/status` | anyone          | Per-device packets, samples, dropped packets, resets, sample rate, connection state.                                 |
 | `WS /ws/live`     | dashboard       | Every valid batch + device stats.                                                                                    |
@@ -127,6 +127,11 @@ slightly / clearly better or worse than the patient's first sessions (median of 
 the same report as a Word file (python-docx). `GET /api/methods`: how each measure is produced, generated from the live constants (doctor
 "How it's measured" page and the Word appendix). The patient list's `status` / `quality_band` use the same rules.
 Load cell levels record force only (`mode: "load"` on `POST /api/game_event`); IMU levels record movement only.
+
+Live force: `WS /ws/watch/{patient_id}` tilt events carry `load` (kg); the web Live panel draws it next to pitch/roll.
+Session replay: `GET /api/sessions/{id}/trace` points carry `load` (kg, null without a load cell). Raw counts come from the raw
+file; `POST /api/tare_load` appends `{"event":"tare_load","offset_counts"}` to the session's `.gamereps.jsonl` so the replay
+uses the same zero the game did (raw file stays as received).
 
 ## ESP32 firmware ([IMU_stream.ino](../ESP_32/IMU_stream/IMU_stream.ino))
 

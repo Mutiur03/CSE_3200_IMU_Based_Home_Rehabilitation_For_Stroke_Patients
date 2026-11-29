@@ -48,7 +48,7 @@ int imuAddr = 0x69;
 #define DRV_RTP         0x02  // real-time playback amplitude (signed): 0x7F full, 0 off; used with MODE 0x05
 #define DRV_FEEDBACK    0x1A  // bit7: 0 = ERM
 #define DRV_CONTROL3    0x1D  // bit5: ERM open loop
-#define REP_BUZZ_MS     2000  // buzz length per completed rep; library effects are <1 s, so hold the motor on with RTP
+#define REP_BUZZ_MS     1000  // buzz length per completed rep; library effects are <1 s, so hold the motor on with RTP
 
 // HX711 load cell amp. NOT on 21/22 (I2C). Wire DT -> GPIO 25, SCK -> GPIO 26. Optional: no HX711 = no "load" field.
 // Sent as tared raw counts (tared once at boot, keep the cell unloaded); the server scales counts to game units (LOAD_SCALE).
@@ -229,7 +229,7 @@ void setup() {
 void loop() {
   static uint32_t buzzStartMs = 0;
   static bool buzzing = false;
-  if (repDone) {  // non-blocking: 2 short I2C writes to start, 2 to stop. A new rep during a buzz restarts the 2 s.
+  if (repDone) {  // non-blocking: 2 short I2C writes to start, 2 to stop. A new rep during a buzz restarts the 1 s.
     repDone = false;
     buzzStartMs = millis();
     if (!buzzing) {

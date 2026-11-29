@@ -107,6 +107,7 @@ class TracePoint(BaseModel):
     t_s: float  # seconds from session start
     pitch: float  # deg
     roll: float  # deg
+    load: float | None = None  # load cell force, kg (counts / LOAD_SCALE after the latest tare); null without a load cell
 
 
 class Trace(BaseModel):

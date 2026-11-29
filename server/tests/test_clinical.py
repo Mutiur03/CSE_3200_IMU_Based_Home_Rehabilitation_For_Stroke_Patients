@@ -1,5 +1,5 @@
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 from sqlalchemy import select
@@ -133,15 +133,18 @@ def _raw(tmp, rows, name="s.jsonl"):
 
 def test_trace(env, tmp_path, monkeypatch):
     monkeypatch.setattr(ingest, "RAW_DIR", tmp_path)
+    monkeypatch.setattr(ingest, "PROCESSED_DIR", tmp_path)
+    monkeypatch.setattr(ingest, "LOAD_SCALE", 1000.0)
     c, u = env.client, env.users
     t0 = NOW - timedelta(minutes=1)
     start_ms = t0.timestamp() * 1000
     # 3 s of 100 Hz samples, tilted by gravity on y/z (roll = atan2(1,1) = 45 deg), in 1 s batches
     def batch(k, srv):
-        return {"server_time_ms": srv, "device_id": "imu_a", "samples": [
+        return {"server_time_ms": srv, "device_id": "imu_a", "load": 3000, "samples": [
             {"timestamp": (k * 100 + i) * 10_000, "accel": {"x": 0, "y": 0.707, "z": 0.707}, "gyro": {"x": 0, "y": 0, "z": 0}} for i in range(100)]}
     rows = [batch(0, start_ms - 10_000), batch(1, start_ms + 1000), batch(2, start_ms + 2000), batch(3, start_ms + 4000_000)]
     _raw(tmp_path, rows)
+    (tmp_path / "s.gamereps.jsonl").write_text(json.dumps({"server_time_ms": start_ms - 5000, "event": "tare_load", "offset_counts": 1000}) + "\n")
     with env.SL() as s:
         ses = add_session(s, u["patA"].id, "imu_a", 0, 70, raw_file="s.jsonl")
         ses.started_at, ses.ended_at = t0, t0 + timedelta(seconds=10)
@@ -153,6 +156,7 @@ def test_trace(env, tmp_path, monkeypatch):
     assert j["rate_hz"] == 20 and j["points"][0]["t_s"] == 0
     assert 38 <= len(j["points"]) <= 42  # 2 s in window at 20 Hz
     assert all(abs(p["roll"] - 45) < 0.1 and abs(p["pitch"]) < 0.1 for p in j["points"])
+    assert all(p["load"] == 2.0 for p in j["points"])  # (3000 - tare 1000) / 1000
     assert login(c, u["doc2"]).get(f"/api/sessions/{sid}/trace").status_code == 403
     assert login(c, u["patA"]).get(f"/api/sessions/{sid}/trace").status_code == 403
     assert login(c, u["admin"]).get(f"/api/sessions/{sid}/trace").status_code == 200
@@ -169,6 +173,18 @@ def test_trace(env, tmp_path, monkeypatch):
     for i in ids:
         assert c.get(f"/api/sessions/{i}/trace").status_code == 404, i
     outside.unlink()
+    # raw_file unset (started before the wristband connected) and split over two logs (API restart, device clock restarted)
+    name = lambda ms: f"imu_a_{datetime.fromtimestamp(ms / 1000).strftime('%Y%m%d-%H%M%S')}.jsonl"
+    (tmp_path / name(start_ms)).write_text(json.dumps(batch(1, start_ms + 1000)) + "\n")
+    (tmp_path / name(start_ms + 3000)).write_text(json.dumps(batch(0, start_ms + 3000)) + "\n")  # timestamps start at 0 again
+    with env.SL() as s:
+        ses = add_session(s, u["patA"].id, "imu_a", 0, 70, raw_file=None)
+        ses.started_at, ses.ended_at = t0, t0 + timedelta(seconds=10)
+        s.commit()
+        sid = ses.id
+    pts = login(c, u["doc1"]).get(f"/api/sessions/{sid}/trace").json()["points"]
+    ts = [p["t_s"] for p in pts]
+    assert 38 <= len(pts) <= 42 and ts == sorted(ts) and ts[-1] > 2.5  # both files, one rising time axis
 
 
 def test_reps_csv_injection(env):

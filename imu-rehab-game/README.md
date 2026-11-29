@@ -36,6 +36,13 @@ Open the folder in Godot 4.7 and press F5, or:
 Keys: `1`-`9` jump to that level, `C` calibrate IMU zero, `M` cycle input mode
 (Auto / IMU / Mouse / Keyboard), `T` simulate trunk lean. Keyboard mode: WASD/arrows, Q/E height.
 
+No mouse needed: every menu, level intro and level report has its default button selected. Enter/Space presses it,
+arrow keys or a wrist tilt (roll past 25° from the calibrated neutral for 0.5 s) move to the other button, and a countdown
+presses the selected button by itself (menu 20 s, intro 10 s, report 20 s; `AUTO_*_S` / `MENU_TILT_*` in main.gd, UI comfort
+values, not clinical). On the report, `R` replays the level and `N` goes to the next one. `Esc` opens the game menu.
+Replaying a level starts from a clean bench, and its report counts only that run. Levels 2-3 show level 1's dug soil as a fixed
+backdrop (not progress). While a seed is in hand, a glowing ring in the middle of the pot shows where to bring it.
+
 ## IMU input
 
 UDP port `4242`, one datagram per sample, either JSON or CSV:

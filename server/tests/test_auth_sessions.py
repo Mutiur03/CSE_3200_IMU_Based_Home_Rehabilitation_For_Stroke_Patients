@@ -127,10 +127,38 @@ def test_ws_watch(env: Env):
         assert env.post_batch("imu_wx", kx, 0, ax=0.0).status_code == 200
         assert w.receive_json()["type"] == "tilt"
     for pid, h in ((px, hy), (px, {})):  # another patient / anonymous are refused
-        with env.c.websocket_connect(f"/ws/watch/{pid}", headers=h) as w:
-            with pytest.raises(WebSocketDisconnect) as e:
+        with pytest.raises(WebSocketDisconnect) as e:
+            with env.c.websocket_connect(f"/ws/watch/{pid}", headers=h) as w:
                 w.receive_json()
-            assert e.value.code == 1008
+        assert e.value.code == 1008
+
+
+def test_ws_watch_realtime(env: Env):
+    """The patient's home page hears every change made elsewhere: device bound, plan edited, session opened by the game / ended."""
+    d, dh = env.make_user("doctor", "rd@t")
+    pid, ph = env.make_user("patient", "rp@t", doctor_id=d)
+
+    def next_event(w, kind):
+        while (m_ := w.receive_json())["type"] != kind:  # skip tilt frames
+            pass
+        return m_
+
+    with env.c.websocket_connect(f"/ws/watch/{pid}", headers=ph) as w:  # no wristband yet: still connects
+        assert w.receive_json() == {"type": "hello", "device_id": None, "session": None, "reps": []}
+        key = env.make_device("imu_rt", pid)
+        assert next_event(w, "device")["device_id"] == "imu_rt"
+        plan = {"levels_allowed": [1, 2], "reps_per_level": 3, "sessions_per_week": 4, "adapt_on": True}
+        assert env.c.put(f"/api/patients/{pid}/plan", json=plan, headers=dh).status_code == 200
+        assert next_event(w, "plan") == {"type": "plan"}
+        env.post_batch("imu_rt", key, 0)
+        assert next_event(w, "tilt")  # rebound to the new device without reconnecting
+        assert env.game_event(ph, rep=1).status_code == 200  # game rep with no open session opens one
+        opened = next_event(w, "session")
+        assert opened["open"] is True and opened["id"]
+        assert next_event(w, "rep")["rep"] == 1
+        assert env.c.post("/api/sessions/end", headers=ph).status_code == 200
+        ended = next_event(w, "session")
+        assert ended["open"] is False and ended["id"] == opened["id"] and ended["n_reps"] == 1
 
 
 def test_device_key(env: Env):

@@ -1,12 +1,20 @@
 "use client";
 import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { ErrorNote } from "@/components/app-shell";
 import { Button } from "@/components/ui/button";
 import { api, unwrap } from "@/lib/api";
 
-export function StartButton({ open }: { open: boolean }) {
+export function StartButton({ open: serverOpen }: { open: boolean }) {
   const router = useRouter();
+  // The page is rendered once on the server; the Live panel's WebSocket ("arc:session") keeps this in step when a session starts or ends elsewhere.
+  const [liveOpen, setLiveOpen] = useState<boolean | null>(null);
+  useEffect(() => {
+    const on = (e: Event) => setLiveOpen((e as CustomEvent<{ open: boolean }>).detail.open);
+    window.addEventListener("arc:session", on);
+    return () => window.removeEventListener("arc:session", on);
+  }, []);
+  const open = liveOpen ?? serverOpen;
   const [pending, startTransition] = useTransition();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
