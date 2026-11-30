@@ -77,6 +77,7 @@ def env(monkeypatch):
     monkeypatch.setattr(db, "SessionLocal", SL)
     ingest.devices.clear()
     ingest._verified.clear()
+    ingest._rejected.clear()
     ingest.game_clients.clear()
     invalid0 = ingest.invalid_packets
     with TestClient(main.app) as client:

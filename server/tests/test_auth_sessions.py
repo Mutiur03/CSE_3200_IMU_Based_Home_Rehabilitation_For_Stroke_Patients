@@ -72,7 +72,7 @@ def test_session_flow(env: Env):
         assert s.query(m.Rep).filter_by(session_id=s1["id"]).count() == 3
     done = env.c.post("/api/sessions/end", headers=ph).json()
     assert done["n_reps"] == 3 and done["ended_at"] and done["mean_duration_s"] == 2.0
-    assert done["dropped_packets"] is None  # device not connected over WS
+    assert done["dropped_packets"] == 0  # link stats kept even though the device posted over HTTP, not WS
     assert env.c.get("/api/sessions/current", headers=ph).json() is None
     lst = env.c.get(f"/api/patients/{pid}/sessions", headers=dh).json()
     assert [x["id"] for x in lst] == [s1["id"]] and lst[0]["mean_duration_s"] == 2.0
@@ -168,6 +168,9 @@ def test_device_key(env: Env):
     assert env.c.post(url, json=batch("imu_x", 0), headers={"X-Device-Key": "wrong"}).status_code == 401
     assert env.c.post(url, json=batch("imu_nope", 0), headers={"X-Device-Key": key}).status_code == 401
     assert env.post_batch("imu_x", key, 0).status_code == 200
+    anon = {"device_id": "imu_x", "level": 1, "task": "t", "rep": 1, "duration_s": 1.0}
+    env.c.cookies.clear()
+    assert env.c.post("/api/game_event", json=anon).status_code == 401  # no fake reps into a patient's baseline
     with env.c.websocket_connect("/ws/imu") as w:
         w.send_json(batch("imu_x", 1))
         assert w.receive_json() == {"error": "unauthorized"}

@@ -55,7 +55,7 @@ int imuAddr = 0x69;
 #define LOAD_DT  25
 #define LOAD_SCK 26
 
-// Must match server/app.py ACCEL_LIMIT_G / GYRO_LIMIT_DPS
+// Must match server/ingest.py ACCEL_LIMIT_G / GYRO_LIMIT_DPS
 #define ACCEL_LSB_PER_G   2048.0  // +-16 g
 #define GYRO_LSB_PER_DPS  16.4    // +-2000 dps
 
@@ -112,7 +112,10 @@ bool readImu(int16_t *raw) {
   lastI2cErr = Wire.endTransmission(true);  // STOP, not repeated start
   if (lastI2cErr) return false;
   if (Wire.requestFrom(IMU_ADDRESS, 12) != 12) { lastI2cErr = 99; return false; }  // 99 = short read
-  for (int i = 0; i < 6; i++) raw[i] = (Wire.read() << 8) | Wire.read();
+  for (int i = 0; i < 6; i++) {
+    uint8_t hi = Wire.read(), lo = Wire.read();  // separate statements: operand order of `a() << 8 | a()` is unspecified in C++
+    raw[i] = (int16_t)((hi << 8) | lo);
+  }
   return true;
 }
 
@@ -126,7 +129,8 @@ void onWsEvent(WStype_t type, uint8_t *payload, size_t len) {
 }
 
 void sendBatch(const Batch &b) {
-  // ~140 chars/sample worst case + header; 2048 covers BATCH_SIZE <= 13
+  // ~140 chars/sample worst case + header; 2048 covers BATCH_SIZE <= 13. Past that, sizeof(buf) - len wraps and snprintf overruns.
+  static_assert(BATCH_SIZE <= 13, "grow buf in sendBatch before raising BATCH_SIZE");
   static char buf[2048];
   int len = snprintf(buf, sizeof(buf), "{\"device_id\":\"%s\",\"seq\":%u,\"samples\":[", DEVICE_ID, b.seq);
   for (int i = 0; i < BATCH_SIZE; i++) {

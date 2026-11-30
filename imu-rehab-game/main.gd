@@ -26,7 +26,9 @@ const DEFAULT_REPS: int = 3
 const UDP_PORT: int = 4242
 # Rep-completion events go to the IMU server, which pairs each rep with sensor features (server/README.md).
 const SERVER_EVENT_URL: String = "http://127.0.0.1:8000/api/game_event"
-const IMU_DEVICE_ID: String = "imu_01"
+# Desktop/lab: must equal the firmware's DEVICE_ID; override with `godot -- --device=imu_03`. Web build with a patient login: the server
+# substitutes the patient's bound device, whatever is sent here.
+var IMU_DEVICE_ID: String = _cmdline_device("imu_01")
 # Difficulty = the level number (1 easiest .. 9 hardest): cursor gain falls from GAIN_EASIEST at level 1 to GAIN_HARDEST at level 9,
 # so the arm must travel further per target. Which level comes next is decided by the server from movement quality
 # (server/quality.py next_level). Placeholder values, not clinically derived.
@@ -123,6 +125,7 @@ const COLOR_STRESSED_LEAF: Color = Color(0.72, 0.48, 0.28)
 var udp_server: PacketPeerUDP
 var ws_url: String
 var ws_peer: WebSocketPeer  # web build: tilt arrives over WebSocket /ws/game (browsers have no UDP)
+var ws_retry_at: float = 0.0
 var server_event_url: String = SERVER_EVENT_URL
 var required_reps: int = DEFAULT_REPS  # web build: replaced by the patient plan's reps_per_level
 var allowed_levels: Array[int] = []  # web build: plan's levels_allowed; empty = all 9
@@ -403,6 +406,13 @@ func _on_mode_chosen(mode: String) -> void:
 	session_records.clear()
 	soil_mat.albedo_color = Color(0.32, 0.22, 0.14)
 	show_level_intro(1)
+
+
+static func _cmdline_device(fallback: String) -> String:
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--device="):
+			return a.trim_prefix("--device=")
+	return fallback
 
 
 func _init_udp_server() -> void:
@@ -906,8 +916,11 @@ func _process_udp_packets() -> void:
 
 	if ws_peer:
 		ws_peer.poll()
-		if ws_peer.get_ready_state() == WebSocketPeer.STATE_CLOSED:
-			ws_peer.connect_to_url(ws_url)  # server restarted: reconnect
+		var now_s := Time.get_ticks_msec() / 1000.0
+		# Reconnect after a server restart, at most every 2 s; 1008 = policy close (not a patient / no device bound): retrying won't help.
+		if ws_peer.get_ready_state() == WebSocketPeer.STATE_CLOSED and ws_peer.get_close_code() != 1008 and now_s >= ws_retry_at:
+			ws_retry_at = now_s + 2.0
+			ws_peer.connect_to_url(ws_url)
 	while peer.get_available_packet_count() > 0:
 		var packet = peer.get_packet()
 		var text = packet.get_string_from_utf8().strip_edges()
@@ -933,7 +946,7 @@ func _parse_packet(text: String) -> void:
 			if d.has("load"):
 				load_force = float(d["load"])
 				last_load_time = Time.get_ticks_msec() / 1000.0
-			return
+		return  # malformed JSON: drop it; the CSV branch below would read it as 0,0
 
 	var parts = text.split(",")
 	if parts.size() >= 2:
@@ -962,7 +975,7 @@ func _update_cursor_movement(delta: float) -> void:
 	match active_input:
 		ControlMode.IMU_ONLY:
 			var rel_p = raw_pitch - calib_pitch
-			var rel_r = raw_roll - calib_roll
+			var rel_r = wrapf(raw_roll - calib_roll, -180.0, 180.0)  # roll is +-180: palm-down -> palm-up crosses the seam
 			filtered_pitch = lerpf(filtered_pitch, rel_p, 0.3)
 			filtered_roll = lerpf(filtered_roll, rel_r, 0.3)
 
@@ -1236,7 +1249,7 @@ func _report_rep_to_server(record: Dictionary) -> void:
 		"level": record["stage"],
 		"task": record["task"],
 		"rep": record["repetition"],
-		"duration_s": maxf(record["duration_sec"], 0.01),  # server needs > 0
+		"duration_s": clampf(record["duration_sec"], 0.01, 600.0),  # server: 0 < duration_s <= 600 (idle time can exceed it)
 		"reps_required": required_reps,
 	}
 	if record["mode"] == "load":  # stored by the server (rep count + peak force), no IMU scoring or level decision
@@ -1254,6 +1267,8 @@ func _on_rep_reported(_result: int, code: int, _headers: PackedStringArray, repl
 	elif code == 401 or code == 409:
 		push_warning("[game_event] server returned %d: no active session" % code)
 		_show_encouragement("Session not active: start a session in the portal.")
+	else:  # e.g. 404 unknown device (game and wristband device ids differ), 422, or server down (code 0)
+		push_warning("[game_event] server returned %d: rep not scored" % code)
 	http.queue_free()
 
 
@@ -1291,6 +1306,8 @@ func _apply_server_feedback(fb, record: Dictionary) -> void:
 	record["level_quality"] = fb.get("level_quality")
 	if record.get("run") != level_run:
 		return  # reply for a run the player already left (replay, menu, level key): don't steer the new run
+	if summary_dialog.visible:  # reply came after the 1.2 s summary delay: redraw with quality + level decision
+		call_deferred("_show_level_summary")
 	if fb.get("next_level") != null:  # this was the level's last rep: the server has decided where to go
 		next_stage_hint = clampi(int(fb["next_level"]), 1, 9)
 		last_level_quality = fb.get("level_quality")
@@ -1452,6 +1469,8 @@ func _show_level_summary() -> void:
 		continue_button.text = "Back to level 1" if current_stage == 9 else "Next level"
 	if last_level_quality != null:
 		summary_assessment_label.text += "\n\n" + _level_decision_text(false)
+	if summary_dialog.visible:
+		return  # redraw for a late server reply: contents updated, no second fade-in
 	summary_dialog.modulate.a = 0.0
 	summary_dialog.show()
 	continue_button.grab_focus()

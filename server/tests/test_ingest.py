@@ -138,7 +138,7 @@ def test():
     b = batch(3, 100_000)  # seq 1,2 lost
     b["load"] = 250_000.0  # load cell counts; game gets counts / LOAD_SCALE
     assert client.post("/api/imu", json=b).status_code == 200
-    assert json.loads(game.recv(1024))["load"] == 250_000.0 / ingest.LOAD_SCALE
+    assert json.loads(game.recv(1024))["load"] == round(250_000.0 / ingest.LOAD_SCALE, 3)  # game gets 3 decimals
     assert client.post("/api/imu", json=batch(4, 200_000, ax=20.0)).status_code == 422  # > ±16 g
     bad = batch(4, 200_000)
     bad["samples"][5]["timestamp"] = 0

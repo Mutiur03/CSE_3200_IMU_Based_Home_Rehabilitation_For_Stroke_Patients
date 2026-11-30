@@ -4,6 +4,7 @@ ESP32 --(WS /ws/imu or POST /api/imu)--> validate --> raw JSONL log + live broad
                                                   --> tilt (orientation.py) --> UDP to Godot game
 Raw data is never modified.
 """
+import asyncio
 import hashlib
 import json
 import math
@@ -13,6 +14,8 @@ import time
 from collections import deque
 from pathlib import Path
 from typing import Literal
+
+import anyio
 
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from starlette.requests import HTTPConnection
@@ -216,8 +219,14 @@ class Unauthorized(Exception):
     pass
 
 
-def device_key_ok(device_id: str, key: str | None) -> bool:
-    """Platform mode (DB configured): X-Device-Key must match the registered hash. Lab mode: always ok."""
+_rejected: dict[tuple[str, str], float] = {}  # (device_id, sha256(key)) -> monotonic time it failed; re-hashed after 10 s
+_hashing = asyncio.Semaphore(2)  # argon2 is CPU + 64 MB per check: cap concurrent checks so a wrong-key flood can't eat the threadpool
+
+
+async def device_key_ok(device_id: str, key: str | None) -> bool:
+    """Platform mode (DB configured): X-Device-Key must match the registered hash. Lab mode: always ok.
+    argon2 + DB run in a worker thread, never on the event loop, so a flood of wrong keys queues here instead of stalling the
+    live streams; a key that just failed is refused without re-hashing. A verified key skips all of it."""
     if db.SessionLocal is None:
         return True
     if not key:
@@ -225,19 +234,36 @@ def device_key_ok(device_id: str, key: str | None) -> bool:
     tag = (device_id, hashlib.sha256(key.encode()).hexdigest())
     if tag in _verified:
         return True
+    if time.monotonic() - _rejected.get(tag, -1e9) < 10.0:
+        return False
+    async with _hashing:
+        ok = await anyio.to_thread.run_sync(_check_key, device_id, key)
+    if ok:
+        _verified.add(tag)
+    else:
+        if len(_rejected) > 10_000:  # ponytail: crude memory bound; per-IP rate limit at the proxy if floods are real
+            _rejected.clear()
+        _rejected[tag] = time.monotonic()
+    return ok
+
+
+def _check_key(device_id: str, key: str) -> bool:
     with db.SessionLocal() as s:
         kh = s.scalar(select(m.Device.key_hash).where(m.Device.id == device_id))
     try:
         ok = bool(kh) and verify_secret(key, kh)
     except Exception:
-        ok = False
-    if ok:
-        _verified.add(tag)
+        return False
     return ok
 
 
+def _iso(o):
+    """json default: datetimes as ISO 8601 with 'T' (str() gives a space, which Safari's Date() rejects)."""
+    return o.isoformat() if hasattr(o, "isoformat") else str(o)
+
+
 async def _push(match, msg: dict):
-    text = json.dumps(msg, default=str)
+    text = json.dumps(msg, default=_iso)
     for ws, w in list(watchers.items()):
         if match(w):
             try:
@@ -314,7 +340,7 @@ async def ingest(raw: str | bytes, via_ws: bool = False, key: str | None = None)
     except ValidationError:
         invalid_packets += 1
         raise
-    if not device_key_ok(batch.device_id, key):
+    if not await device_key_ok(batch.device_id, key):
         raise Unauthorized
     received_ms = int(time.time() * 1000)
     dev = devices.get(batch.device_id) or devices.setdefault(batch.device_id, Device(batch.device_id))
@@ -427,6 +453,8 @@ async def game_event(ev: GameEvent, request: Request):
     With a patient login cookie (platform mode) the rep is also stored in the patient's open session and the plan applies."""
     user = _cookie_user(request) if db.SessionLocal is not None else None
     patient = user if user and user.role == "patient" else None
+    if patient is None:
+        _staff(request)  # platform mode: anonymous reps would poison the device's quality baseline and level decision. Lab mode: open.
     plan = None
     if patient:
         with db.SessionLocal() as s:
@@ -457,7 +485,8 @@ async def game_event(ev: GameEvent, request: Request):
         return {"ok": True, **rep}
     win = [b for b in dev.buf if now - ev.duration_s * 1000 <= b[0] <= now]
     rep = {**base, **window_features([b[1] for b in win], [b[2] for b in win], [b[3] for b in win])}
-    q = score(rep, dev.game_reps)
+    # No IMU samples in the window (wristband silent): nothing measured, so no score. Otherwise smoothness reads 100 from 0 speed peaks.
+    q = score(rep, dev.game_reps) if rep["samples"] >= 2 else None
     rep.update(q or {"quality": None, "timing_score": None, "smoothness_score": None})
     dev.level = ev.level
     if ev.rep == 1:
@@ -654,7 +683,7 @@ async def watch(ws: WebSocket, patient_id: int):
                  "session": {"id": sess.id, "started_at": sess.started_at} if sess else None,
                  "reps": [RepOut.model_validate(r, from_attributes=True).model_dump() for r in reps]}
     await ws.accept()
-    await ws.send_text(json.dumps(hello, default=str))
+    await ws.send_text(json.dumps(hello, default=_iso))
     watchers[ws] = (did, patient_id)
     try:
         while True:

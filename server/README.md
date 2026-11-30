@@ -13,11 +13,11 @@ ipconfig | Select-String -Pattern "adapter|IPv4"
 cd server
 python -m venv .venv
 .venv/Scripts/pip install -r requirements.txt    # Windows; use .venv/bin/pip on Linux/macOS
-.venv/Scripts/python app.py    # no auto-reload during play; restart it after code changes, or set IMU_RELOAD=1 while developing (the ESP32 reconnects by itself)
+.venv/Scripts/python main.py    # no auto-reload during play; restart it after code changes, or set IMU_RELOAD=1 while developing (the ESP32 reconnects by itself)
 ```
 
 - Dashboard: `http://<pc-ip>:8000/`
-- Test: `.venv/Scripts/python test_app.py`
+- Test: `.venv/Scripts/python -m pytest`
 
 `--host 0.0.0.0` so the ESP32 can reach it on the LAN. Allow port 8000 through the Windows firewall.
 
@@ -52,7 +52,7 @@ python -m venv .venv
 | `accel`     | **g**, each axis within ±16 (firmware full-scale)                                                                                                 |
 | `gyro`      | **deg/s**, each axis within ±2000 (firmware full-scale)                                                                                           |
 
-Units match the current firmware (`raw/2048` → g, `raw/16.4` → dps). If you change the firmware full-scale, update `ACCEL_LIMIT_G` / `GYRO_LIMIT_DPS` in `app.py` too.
+Units match the current firmware (`raw/2048` → g, `raw/16.4` → dps). If you change the firmware full-scale, update `ACCEL_LIMIT_G` / `GYRO_LIMIT_DPS` in `ingest.py` too.
 
 Optional `load` (float): latest HX711 load cell reading as **tared raw counts** (firmware tares once at boot, keep the cell unloaded). Omit it when no load cell is fitted. The server logs it with the batch and forwards `counts / LOAD_SCALE` to the game as `"load"` in the same UDP/WS packet.
 
